@@ -1,14 +1,15 @@
 use std::cell::Cell;
 use std::error::Error;
-use std::ffi::c_void;
+use std::ffi::{c_int, c_ulong, c_void};
+use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
 use raw_window_handle::{
-    HasRawDisplayHandle, HasRawWindowHandle, RawDisplayHandle, RawWindowHandle, XlibDisplayHandle,
-    XlibWindowHandle,
+    DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawDisplayHandle,
+    RawWindowHandle, WindowHandle as RwhWindowHandle, XlibDisplayHandle, XlibWindowHandle,
 };
 
 use x11rb::connection::Connection;
@@ -49,15 +50,18 @@ impl WindowHandle {
     }
 }
 
-unsafe impl HasRawWindowHandle for WindowHandle {
-    fn raw_window_handle(&self) -> RawWindowHandle {
+impl HasWindowHandle for WindowHandle {
+    fn window_handle(&self) -> Result<RwhWindowHandle<'_>, HandleError> {
         if let Some(raw_window_handle) = self.raw_window_handle {
             if self.is_open.load(Ordering::Relaxed) {
-                return raw_window_handle;
+                // Safety: The raw handle is valid while the window is open
+                return Ok(unsafe { RwhWindowHandle::borrow_raw(raw_window_handle) });
             }
         }
 
-        RawWindowHandle::Xlib(XlibWindowHandle::empty())
+        // Return an empty/dummy handle when window is closed
+        let handle = XlibWindowHandle::new(0);
+        Ok(unsafe { RwhWindowHandle::borrow_raw(RawWindowHandle::Xlib(handle)) })
     }
 }
 
@@ -119,15 +123,16 @@ type WindowOpenResult = Result<SendableRwh, ()>;
 impl<'a> Window<'a> {
     pub fn open_parented<P, H, B>(parent: &P, options: WindowOpenOptions, build: B) -> WindowHandle
     where
-        P: HasRawWindowHandle,
+        P: HasWindowHandle,
         H: WindowHandler + 'static,
         B: FnOnce(&mut crate::Window) -> H,
         B: Send + 'static,
     {
         // Convert parent into something that X understands
-        let parent_id = match parent.raw_window_handle() {
+        let parent_handle = parent.window_handle().expect("Failed to get parent window handle");
+        let parent_id = match parent_handle.as_raw() {
             RawWindowHandle::Xlib(h) => h.window as u32,
-            RawWindowHandle::Xcb(h) => h.window,
+            RawWindowHandle::Xcb(h) => h.window.get(),
             h => panic!("unsupported parent handle type {:?}", h),
         };
 
@@ -289,7 +294,8 @@ impl<'a> Window<'a> {
         // the correct dpi scaling.
         handler.on_event(&mut window, Event::Window(WindowEvent::Resized(window_info)));
 
-        let _ = tx.send(Ok(SendableRwh(window.raw_window_handle())));
+        let raw_handle = window.window_handle().expect("Failed to get window handle").as_raw();
+        let _ = tx.send(Ok(SendableRwh(raw_handle)));
 
         EventLoop::new(inner, handler, parent_handle).run()?;
 
@@ -348,26 +354,25 @@ impl<'a> Window<'a> {
     }
 }
 
-unsafe impl<'a> HasRawWindowHandle for Window<'a> {
-    fn raw_window_handle(&self) -> RawWindowHandle {
-        let mut handle = XlibWindowHandle::empty();
+impl<'a> HasWindowHandle for Window<'a> {
+    fn window_handle(&self) -> Result<RwhWindowHandle<'_>, HandleError> {
+        let mut handle = XlibWindowHandle::new(self.inner.window_id as c_ulong);
+        handle.visual_id = self.inner.visual_id as c_ulong;
 
-        handle.window = self.inner.window_id.into();
-        handle.visual_id = self.inner.visual_id.into();
-
-        RawWindowHandle::Xlib(handle)
+        // Safety: The handle is valid for the lifetime of self
+        Ok(unsafe { RwhWindowHandle::borrow_raw(RawWindowHandle::Xlib(handle)) })
     }
 }
 
-unsafe impl<'a> HasRawDisplayHandle for Window<'a> {
-    fn raw_display_handle(&self) -> RawDisplayHandle {
+impl<'a> HasDisplayHandle for Window<'a> {
+    fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
         let display = self.inner.xcb_connection.dpy;
-        let mut handle = XlibDisplayHandle::empty();
+        let screen = unsafe { x11::xlib::XDefaultScreen(display) } as c_int;
 
-        handle.display = display as *mut c_void;
-        handle.screen = unsafe { x11::xlib::XDefaultScreen(display) };
+        let handle = XlibDisplayHandle::new(NonNull::new(display as *mut c_void), screen);
 
-        RawDisplayHandle::Xlib(handle)
+        // Safety: The handle is valid for the lifetime of self
+        Ok(unsafe { DisplayHandle::borrow_raw(RawDisplayHandle::Xlib(handle)) })
     }
 }
 
