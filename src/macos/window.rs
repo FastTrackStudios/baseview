@@ -2,6 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::ptr;
+use std::ptr::NonNull;
 use std::rc::Rc;
 
 use cocoa::appkit::{
@@ -17,8 +18,8 @@ use keyboard_types::KeyboardEvent;
 use objc::class;
 use objc::{msg_send, runtime::Object, sel, sel_impl};
 use raw_window_handle::{
-    AppKitDisplayHandle, AppKitWindowHandle, HasRawDisplayHandle, HasRawWindowHandle,
-    RawDisplayHandle, RawWindowHandle,
+    AppKitDisplayHandle, AppKitWindowHandle, DisplayHandle, HandleError, HasDisplayHandle,
+    HasWindowHandle, RawDisplayHandle, RawWindowHandle, WindowHandle as RwhWindowHandle,
 };
 
 use crate::{
@@ -46,9 +47,19 @@ impl WindowHandle {
     }
 }
 
-unsafe impl HasRawWindowHandle for WindowHandle {
-    fn raw_window_handle(&self) -> RawWindowHandle {
-        self.state.window_inner.raw_window_handle()
+impl HasWindowHandle for WindowHandle {
+    fn window_handle(&self) -> Result<RwhWindowHandle<'_>, HandleError> {
+        let raw = self.state.window_inner.raw_window_handle();
+        // SAFETY: The window handle is valid for the lifetime of self
+        Ok(unsafe { RwhWindowHandle::borrow_raw(raw) })
+    }
+}
+
+impl HasDisplayHandle for WindowHandle {
+    fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+        let handle = AppKitDisplayHandle::new();
+        // SAFETY: macOS display handles don't contain borrowed data
+        Ok(unsafe { DisplayHandle::borrow_raw(RawDisplayHandle::AppKit(handle)) })
     }
 }
 
@@ -109,16 +120,15 @@ impl WindowInner {
 
     fn raw_window_handle(&self) -> RawWindowHandle {
         if self.open.get() {
-            let ns_window = self.ns_window.get().unwrap_or(ptr::null_mut()) as *mut c_void;
-
-            let mut handle = AppKitWindowHandle::empty();
-            handle.ns_window = ns_window;
-            handle.ns_view = self.ns_view as *mut c_void;
-
+            let ns_view = NonNull::new(self.ns_view as *mut c_void)
+                .expect("ns_view should not be null");
+            let handle = AppKitWindowHandle::new(ns_view);
             return RawWindowHandle::AppKit(handle);
         }
 
-        RawWindowHandle::AppKit(AppKitWindowHandle::empty())
+        // Return a dummy handle when window is closed
+        let dummy = NonNull::new(1 as *mut c_void).unwrap();
+        RawWindowHandle::AppKit(AppKitWindowHandle::new(dummy))
     }
 }
 
@@ -129,7 +139,7 @@ pub struct Window<'a> {
 impl<'a> Window<'a> {
     pub fn open_parented<P, H, B>(parent: &P, options: WindowOpenOptions, build: B) -> WindowHandle
     where
-        P: HasRawWindowHandle,
+        P: HasWindowHandle,
         H: WindowHandler + 'static,
         B: FnOnce(&mut crate::Window) -> H,
         B: Send + 'static,
@@ -143,7 +153,8 @@ impl<'a> Window<'a> {
 
         let window_info = WindowInfo::from_logical_size(options.size, scaling);
 
-        let handle = if let RawWindowHandle::AppKit(handle) = parent.raw_window_handle() {
+        let raw_handle = parent.window_handle().expect("Failed to get parent window handle").as_raw();
+        let handle = if let RawWindowHandle::AppKit(handle) = raw_handle {
             handle
         } else {
             panic!("Not a macOS window");
@@ -166,7 +177,7 @@ impl<'a> Window<'a> {
         let window_handle = Self::init(window_inner, window_info, build);
 
         unsafe {
-            let _: id = msg_send![handle.ns_view as *mut Object, addSubview: ns_view];
+            let _: id = msg_send![handle.ns_view.as_ptr() as *mut Object, addSubview: ns_view];
 
             let () = msg_send![pool, drain];
         }
@@ -306,6 +317,27 @@ impl<'a> Window<'a> {
             if window != nil {
                 msg_send![window, makeFirstResponder:view]
             }
+        }
+    }
+
+    /// Get the current size of the window in physical pixels
+    pub fn size(&self) -> (u32, u32) {
+        if self.inner.open.get() {
+            unsafe {
+                let bounds: NSRect = msg_send![self.inner.ns_view, bounds];
+                // Get the backing scale factor to convert to physical pixels
+                let ns_window: *mut Object = msg_send![self.inner.ns_view, window];
+                let scale_factor: f64 = if ns_window.is_null() {
+                    1.0
+                } else {
+                    NSWindow::backingScaleFactor(ns_window)
+                };
+                let width = (bounds.size.width * scale_factor).round() as u32;
+                let height = (bounds.size.height * scale_factor).round() as u32;
+                (width.max(1), height.max(1))
+            }
+        } else {
+            (1, 1)
         }
     }
 
@@ -457,15 +489,19 @@ impl WindowState {
     }
 }
 
-unsafe impl<'a> HasRawWindowHandle for Window<'a> {
-    fn raw_window_handle(&self) -> RawWindowHandle {
-        self.inner.raw_window_handle()
+impl<'a> HasWindowHandle for Window<'a> {
+    fn window_handle(&self) -> Result<RwhWindowHandle<'_>, HandleError> {
+        let raw = self.inner.raw_window_handle();
+        // SAFETY: The window handle is valid for the lifetime of self
+        Ok(unsafe { RwhWindowHandle::borrow_raw(raw) })
     }
 }
 
-unsafe impl<'a> HasRawDisplayHandle for Window<'a> {
-    fn raw_display_handle(&self) -> RawDisplayHandle {
-        RawDisplayHandle::AppKit(AppKitDisplayHandle::empty())
+impl<'a> HasDisplayHandle for Window<'a> {
+    fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+        let handle = AppKitDisplayHandle::new();
+        // SAFETY: macOS display handles don't contain borrowed data
+        Ok(unsafe { DisplayHandle::borrow_raw(RawDisplayHandle::AppKit(handle)) })
     }
 }
 

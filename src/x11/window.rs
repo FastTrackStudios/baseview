@@ -348,6 +348,12 @@ impl<'a> Window<'a> {
         // and notify the window handler about it
     }
 
+    /// Get the current size of the window in physical pixels
+    pub fn size(&self) -> (u32, u32) {
+        let phys = self.inner.window_info.physical_size();
+        (phys.width.max(1), phys.height.max(1))
+    }
+
     #[cfg(feature = "opengl")]
     pub fn gl_context(&self) -> Option<&crate::gl::GlContext> {
         self.inner.gl_context.as_ref()

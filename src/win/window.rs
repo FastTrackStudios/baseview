@@ -27,8 +27,8 @@ use std::ptr::null_mut;
 use std::rc::Rc;
 
 use raw_window_handle::{
-    HasRawDisplayHandle, HasRawWindowHandle, RawDisplayHandle, RawWindowHandle, Win32WindowHandle,
-    WindowsDisplayHandle,
+    DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawDisplayHandle,
+    RawWindowHandle, Win32WindowHandle, WindowHandle as RwhWindowHandle, WindowsDisplayHandle,
 };
 
 const BV_WINDOW_MUST_CLOSE: UINT = WM_USER + 1;
@@ -86,16 +86,23 @@ impl WindowHandle {
     }
 }
 
-unsafe impl HasRawWindowHandle for WindowHandle {
-    fn raw_window_handle(&self) -> RawWindowHandle {
+impl HasWindowHandle for WindowHandle {
+    fn window_handle(&self) -> Result<RwhWindowHandle<'_>, HandleError> {
         if let Some(hwnd) = self.hwnd {
-            let mut handle = Win32WindowHandle::empty();
-            handle.hwnd = hwnd as *mut c_void;
-
-            RawWindowHandle::Win32(handle)
+            let handle = Win32WindowHandle::new(std::num::NonZeroIsize::new(hwnd as isize).unwrap());
+            Ok(unsafe { RwhWindowHandle::borrow_raw(RawWindowHandle::Win32(handle)) })
         } else {
-            RawWindowHandle::Win32(Win32WindowHandle::empty())
+            // Return a dummy handle when window is closed
+            let handle = Win32WindowHandle::new(std::num::NonZeroIsize::new(1).unwrap());
+            Ok(unsafe { RwhWindowHandle::borrow_raw(RawWindowHandle::Win32(handle)) })
         }
+    }
+}
+
+impl HasDisplayHandle for WindowHandle {
+    fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+        let handle = WindowsDisplayHandle::new();
+        Ok(unsafe { DisplayHandle::borrow_raw(RawDisplayHandle::Windows(handle)) })
     }
 }
 
@@ -591,13 +598,14 @@ pub struct Window<'a> {
 impl Window<'_> {
     pub fn open_parented<P, H, B>(parent: &P, options: WindowOpenOptions, build: B) -> WindowHandle
     where
-        P: HasRawWindowHandle,
+        P: HasWindowHandle,
         H: WindowHandler + 'static,
         B: FnOnce(&mut crate::Window) -> H,
         B: Send + 'static,
     {
-        let parent = match parent.raw_window_handle() {
-            RawWindowHandle::Win32(h) => h.hwnd as HWND,
+        let parent_handle = parent.window_handle().expect("Failed to get parent window handle");
+        let parent = match parent_handle.as_raw() {
+            RawWindowHandle::Win32(h) => h.hwnd.get() as HWND,
             h => panic!("unsupported parent handle {:?}", h),
         };
 
@@ -822,6 +830,13 @@ impl Window<'_> {
         self.state.deferred_tasks.borrow_mut().push_back(task);
     }
 
+    /// Get the current size of the window in physical pixels
+    pub fn size(&self) -> (u32, u32) {
+        let window_info = self.state.window_info.borrow();
+        let phys = window_info.physical_size();
+        (phys.width.max(1), phys.height.max(1))
+    }
+
     pub fn set_mouse_cursor(&mut self, mouse_cursor: MouseCursor) {
         self.state.cursor_icon.set(mouse_cursor);
         unsafe {
@@ -836,18 +851,19 @@ impl Window<'_> {
     }
 }
 
-unsafe impl HasRawWindowHandle for Window<'_> {
-    fn raw_window_handle(&self) -> RawWindowHandle {
-        let mut handle = Win32WindowHandle::empty();
-        handle.hwnd = self.state.hwnd as *mut c_void;
-
-        RawWindowHandle::Win32(handle)
+impl HasWindowHandle for Window<'_> {
+    fn window_handle(&self) -> Result<RwhWindowHandle<'_>, HandleError> {
+        let handle = Win32WindowHandle::new(
+            std::num::NonZeroIsize::new(self.state.hwnd as isize).unwrap()
+        );
+        Ok(unsafe { RwhWindowHandle::borrow_raw(RawWindowHandle::Win32(handle)) })
     }
 }
 
-unsafe impl HasRawDisplayHandle for Window<'_> {
-    fn raw_display_handle(&self) -> RawDisplayHandle {
-        RawDisplayHandle::Windows(WindowsDisplayHandle::empty())
+impl HasDisplayHandle for Window<'_> {
+    fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+        let handle = WindowsDisplayHandle::new();
+        Ok(unsafe { DisplayHandle::borrow_raw(RawDisplayHandle::Windows(handle)) })
     }
 }
 

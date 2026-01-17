@@ -111,6 +111,11 @@ impl<'a> Window<'a> {
         self.window.focus()
     }
 
+    /// Get the current size of the window in physical pixels
+    pub fn size(&self) -> (u32, u32) {
+        self.window.size()
+    }
+
     /// If provided, then an OpenGL context will be created for this window. You'll be able to
     /// access this context through [crate::Window::gl_context].
     #[cfg(feature = "opengl")]
