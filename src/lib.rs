@@ -1,3 +1,5 @@
+#![allow(unexpected_cfgs, unused_imports)]
+
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "windows")]

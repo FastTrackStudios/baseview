@@ -9,10 +9,10 @@ use cocoa::appkit::{
     NSApp, NSApplication, NSApplicationActivationPolicyRegular, NSBackingStoreBuffered,
     NSPasteboard, NSView, NSWindow, NSWindowStyleMask,
 };
-use cocoa::base::{id, nil, BOOL, NO, YES};
+use cocoa::base::{BOOL, NO, YES, id, nil};
 use cocoa::foundation::{NSAutoreleasePool, NSPoint, NSRect, NSSize, NSString};
 use core_foundation::runloop::{
-    CFRunLoop, CFRunLoopTimer, CFRunLoopTimerContext, __CFRunLoopTimer, kCFRunLoopDefaultMode,
+    __CFRunLoopTimer, CFRunLoop, CFRunLoopTimer, CFRunLoopTimerContext, kCFRunLoopDefaultMode,
 };
 use keyboard_types::KeyboardEvent;
 use objc::class;
@@ -28,7 +28,7 @@ use crate::{
 };
 
 use super::keyboard::KeyboardState;
-use super::view::{create_view, BASEVIEW_STATE_IVAR};
+use super::view::{BASEVIEW_STATE_IVAR, create_view};
 
 #[cfg(feature = "opengl")]
 use crate::gl::{GlConfig, GlContext};
@@ -120,8 +120,8 @@ impl WindowInner {
 
     fn raw_window_handle(&self) -> RawWindowHandle {
         if self.open.get() {
-            let ns_view = NonNull::new(self.ns_view as *mut c_void)
-                .expect("ns_view should not be null");
+            let ns_view =
+                NonNull::new(self.ns_view as *mut c_void).expect("ns_view should not be null");
             let handle = AppKitWindowHandle::new(ns_view);
             return RawWindowHandle::AppKit(handle);
         }
@@ -153,7 +153,8 @@ impl<'a> Window<'a> {
 
         let window_info = WindowInfo::from_logical_size(options.size, scaling);
 
-        let raw_handle = parent.window_handle().expect("Failed to get parent window handle").as_raw();
+        let raw_handle =
+            parent.window_handle().expect("Failed to get parent window handle").as_raw();
         let handle = if let RawWindowHandle::AppKit(handle) = raw_handle {
             handle
         } else {
@@ -327,11 +328,8 @@ impl<'a> Window<'a> {
                 let bounds: NSRect = msg_send![self.inner.ns_view, bounds];
                 // Get the backing scale factor to convert to physical pixels
                 let ns_window: *mut Object = msg_send![self.inner.ns_view, window];
-                let scale_factor: f64 = if ns_window.is_null() {
-                    1.0
-                } else {
-                    NSWindow::backingScaleFactor(ns_window)
-                };
+                let scale_factor: f64 =
+                    if ns_window.is_null() { 1.0 } else { NSWindow::backingScaleFactor(ns_window) };
                 let width = (bounds.size.width * scale_factor).round() as u32;
                 let height = (bounds.size.height * scale_factor).round() as u32;
                 (width.max(1), height.max(1))

@@ -1,8 +1,7 @@
 use std::marker::PhantomData;
 
 use raw_window_handle::{
-    DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle,
-    WindowHandle as RwhWindowHandle,
+    DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle as RwhWindowHandle,
 };
 
 use crate::event::{Event, EventStatus};
